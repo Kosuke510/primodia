@@ -18,7 +18,7 @@
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg); }
   body { font-family: "Hiragino Kaku Gothic ProN", "Yu Gothic", "Noto Sans JP", sans-serif; color: var(--text); }
-  #glcanvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; }
+  #glcanvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; touch-action: none; }
 
   /* ---- intro overlay ---- */
   #intro {
@@ -114,7 +114,7 @@
 <div id="intro">
   <h1>PRIMORDIA</h1>
   <div class="sub">単純なルールから、生命は創発する — Artificial Life Playground</div>
-  <div class="hint">クリックして宇宙を生成</div>
+  <div class="hint">タップ / クリックで宇宙を生成</div>
 </div>
 
 <div id="hud">
@@ -205,6 +205,15 @@ function toast(msg) {
   el.classList.add('show');
   clearTimeout(el._t);
   el._t = setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+/* イントロ解除は最優先で登録（後続の初期化が失敗しても操作可能にする） */
+$('intro').addEventListener('pointerdown', () => $('intro').classList.add('hidden'), { once: true });
+function fatal(msg) {
+  const el = $('intro');
+  el.classList.remove('hidden');
+  const h = el.querySelector('.hint');
+  if (h) h.textContent = msg;
 }
 
 /* ---------------- 状態 ---------------- */
@@ -371,7 +380,9 @@ function physics() {
 
 /* ---------------- WebGL レンダラ ---------------- */
 const canvas = $('glcanvas');
-const gl = canvas.getContext('webgl', { preserveDrawingBuffer: true, antialias: false, alpha: false });
+const glOpts = { preserveDrawingBuffer: true, antialias: false, alpha: false };
+const gl = canvas.getContext('webgl', glOpts) || canvas.getContext('experimental-webgl', glOpts);
+if (!gl) { fatal('⚠ このブラウザはWebGLに対応していません'); throw new Error('WebGL unavailable'); }
 
 function mkShader(type, src) {
   const s = gl.createShader(type);
@@ -388,16 +399,18 @@ function mkProgram(vs, fs) {
   return p;
 }
 
-// 粒子描画（加算合成でグロー）
-const progPts = mkProgram(`
-  attribute vec2 a_pos; attribute float a_sp;
-  uniform vec2 u_world; uniform float u_size; uniform vec3 u_pal[8];
+// 粒子描画（加算合成でグロー）— 色は属性で渡す（モバイルGPU互換性のため）
+let progPts, progFade;
+try {
+  progPts = mkProgram(`
+  attribute vec2 a_pos; attribute vec3 a_col;
+  uniform vec2 u_world; uniform float u_size;
   varying vec3 v_col;
   void main() {
     vec2 clip = (a_pos / u_world) * 2.0 - 1.0;
     gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
     gl_PointSize = u_size;
-    v_col = u_pal[int(a_sp + 0.5)];
+    v_col = a_col;
   }`, `
   precision mediump float;
   varying vec3 v_col;
@@ -409,13 +422,17 @@ const progPts = mkProgram(`
     gl_FragColor = vec4(v_col * a, a);
   }`);
 
-// 残像用フェードクワッド
-const progFade = mkProgram(`
+  // 残像用フェードクワッド
+  progFade = mkProgram(`
   attribute vec2 a_pos;
   void main() { gl_Position = vec4(a_pos, 0.0, 1.0); }`, `
   precision mediump float;
   uniform vec4 u_color;
   void main() { gl_FragColor = u_color; }`);
+} catch (e) {
+  fatal('⚠ 描画の初期化に失敗しました: ' + e.message);
+  throw e;
+}
 
 const bufPos = gl.createBuffer();
 const bufSp = gl.createBuffer();
@@ -425,10 +442,9 @@ gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), g
 
 const locPts = {
   pos: gl.getAttribLocation(progPts, 'a_pos'),
-  sp: gl.getAttribLocation(progPts, 'a_sp'),
+  col: gl.getAttribLocation(progPts, 'a_col'),
   world: gl.getUniformLocation(progPts, 'u_world'),
   size: gl.getUniformLocation(progPts, 'u_size'),
-  pal: gl.getUniformLocation(progPts, 'u_pal[0]') || gl.getUniformLocation(progPts, 'u_pal'),
 };
 const locFade = {
   pos: gl.getAttribLocation(progFade, 'a_pos'),
@@ -436,8 +452,13 @@ const locFade = {
 };
 
 function uploadSpecies() {
+  const c = new Float32Array(P.n * 3);
+  for (let i = 0; i < P.n; i++) {
+    const col = palette[sp[i]] || [1, 1, 1];
+    c[i * 3] = col[0]; c[i * 3 + 1] = col[1]; c[i * 3 + 2] = col[2];
+  }
   gl.bindBuffer(gl.ARRAY_BUFFER, bufSp);
-  gl.bufferData(gl.ARRAY_BUFFER, sp, gl.STATIC_DRAW);
+  gl.bufferData(gl.ARRAY_BUFFER, c, gl.STATIC_DRAW);
 }
 
 const posInterleaved = { arr: null };
@@ -465,20 +486,14 @@ function render() {
   gl.enableVertexAttribArray(locPts.pos);
   gl.vertexAttribPointer(locPts.pos, 2, gl.FLOAT, false, 0, 0);
   gl.bindBuffer(gl.ARRAY_BUFFER, bufSp);
-  gl.enableVertexAttribArray(locPts.sp);
-  gl.vertexAttribPointer(locPts.sp, 1, gl.FLOAT, false, 0, 0);
+  gl.enableVertexAttribArray(locPts.col);
+  gl.vertexAttribPointer(locPts.col, 3, gl.FLOAT, false, 0, 0);
 
   gl.uniform2f(locPts.world, W, 1);
   gl.uniform1f(locPts.size, Math.max(2, canvas.height * 0.0042));
-  const palFlat = new Float32Array(24);
-  for (let i = 0; i < 8; i++) {
-    const c = palette[i] || [1, 1, 1];
-    palFlat[i * 3] = c[0]; palFlat[i * 3 + 1] = c[1]; palFlat[i * 3 + 2] = c[2];
-  }
-  gl.uniform3fv(locPts.pal, palFlat);
   gl.drawArrays(gl.POINTS, 0, P.n);
   gl.disableVertexAttribArray(locPts.pos);
-  gl.disableVertexAttribArray(locPts.sp);
+  gl.disableVertexAttribArray(locPts.col);
 }
 
 function resize() {
@@ -822,8 +837,12 @@ function frame(now) {
 function boot() {
   resize();
   buildPalette();
+  // モバイルはCPU/GPUが非力なので粒子数を抑える
+  const mobile = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+  if (mobile) P.n = 3500;
   const fromURL = location.hash.length > 1 && decodeState(location.hash.slice(1));
   if (fromURL) {
+    if (mobile) P.n = Math.min(P.n, 4000);
     buildPalette(); allocParticles(); rebuildGrid(); syncUI(); drawMatrix();
     universeId = 'SHARED';
     toast('🔗 共有された宇宙を読み込みました');
@@ -833,6 +852,7 @@ function boot() {
   requestAnimationFrame(frame);
 }
 
-$('intro').addEventListener('click', () => {
-  $('intro').classList.add('hidden');
-},
+boot();
+</script>
+</body>
+</html>
