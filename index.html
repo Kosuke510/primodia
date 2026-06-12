@@ -1,0 +1,838 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>PRIMORDIA — 創発する人工生命</title>
+<meta name="description" content="単純な相互作用ルールから生命のような構造が創発する、ブラウザで動く人工生命シミュレータ">
+<style>
+  :root {
+    --bg: #05060a;
+    --panel: rgba(13, 16, 26, 0.82);
+    --border: rgba(120, 140, 200, 0.18);
+    --text: #c8d2e8;
+    --dim: #6b7794;
+    --accent: #7c9cff;
+    --accent2: #58e8c0;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg); }
+  body { font-family: "Hiragino Kaku Gothic ProN", "Yu Gothic", "Noto Sans JP", sans-serif; color: var(--text); }
+  #glcanvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; }
+
+  /* ---- intro overlay ---- */
+  #intro {
+    position: fixed; inset: 0; z-index: 50;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    background: radial-gradient(ellipse at center, rgba(10,14,28,0.55) 0%, rgba(5,6,10,0.92) 100%);
+    cursor: pointer; transition: opacity 1.2s ease; text-align: center; padding: 24px;
+  }
+  #intro.hidden { opacity: 0; pointer-events: none; }
+  #intro h1 {
+    font-size: clamp(40px, 9vw, 96px); font-weight: 200; letter-spacing: 0.28em;
+    color: #e8eeff; text-shadow: 0 0 40px rgba(124,156,255,0.55);
+  }
+  #intro .sub { margin-top: 14px; font-size: clamp(13px, 2.2vw, 17px); color: var(--dim); letter-spacing: 0.18em; }
+  #intro .hint { margin-top: 52px; font-size: 13px; color: var(--accent); letter-spacing: 0.3em; animation: pulse 2.2s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { opacity: 0.35; } 50% { opacity: 1; } }
+
+  /* ---- HUD ---- */
+  #hud {
+    position: fixed; top: 14px; left: 16px; z-index: 10; pointer-events: none;
+    font-size: 12px; color: var(--dim); line-height: 1.7; letter-spacing: 0.06em;
+    text-shadow: 0 1px 4px rgba(0,0,0,0.8);
+  }
+  #hud b { color: var(--text); font-weight: 600; letter-spacing: 0.2em; }
+  #hud .gen { color: var(--accent2); }
+
+  /* ---- bottom toolbar ---- */
+  #toolbar {
+    position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 10;
+    display: flex; gap: 8px; flex-wrap: wrap; justify-content: center;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+    padding: 8px 10px; backdrop-filter: blur(12px);
+  }
+  button, select {
+    background: rgba(124,156,255,0.08); color: var(--text);
+    border: 1px solid var(--border); border-radius: 9px;
+    padding: 7px 13px; font-size: 12.5px; cursor: pointer;
+    font-family: inherit; transition: background 0.15s, border-color 0.15s;
+    letter-spacing: 0.04em;
+  }
+  button:hover, select:hover { background: rgba(124,156,255,0.2); border-color: var(--accent); }
+  button.active { background: rgba(88,232,192,0.18); border-color: var(--accent2); color: var(--accent2); }
+  select { appearance: none; padding-right: 22px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5'%3E%3Cpath d='M0 0l4 5 4-5z' fill='%236b7794'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 8px center; }
+
+  /* ---- side panel ---- */
+  #panelToggle {
+    position: fixed; top: 14px; right: 16px; z-index: 12;
+    width: 38px; height: 38px; border-radius: 10px; font-size: 17px; padding: 0;
+  }
+  #panel {
+    position: fixed; top: 60px; right: 16px; z-index: 11; width: 272px;
+    max-height: calc(100vh - 150px); overflow-y: auto;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+    padding: 16px; backdrop-filter: blur(12px);
+    transition: transform 0.25s ease, opacity 0.25s ease;
+  }
+  #panel.hidden { transform: translateX(20px); opacity: 0; pointer-events: none; }
+  #panel h3 { font-size: 11px; font-weight: 600; color: var(--dim); letter-spacing: 0.22em; margin: 14px 0 8px; }
+  #panel h3:first-child { margin-top: 0; }
+  .row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 7px; font-size: 12px; }
+  .row label { color: var(--text); }
+  .row .val { color: var(--accent); font-variant-numeric: tabular-nums; min-width: 46px; text-align: right; }
+  input[type=range] {
+    -webkit-appearance: none; width: 100%; height: 3px; border-radius: 2px;
+    background: rgba(124,156,255,0.25); outline: none; margin: 2px 0 10px;
+  }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 13px; height: 13px; border-radius: 50%;
+    background: var(--accent); cursor: pointer; box-shadow: 0 0 8px rgba(124,156,255,0.7);
+  }
+  #matrixCanvas { display: block; width: 100%; border-radius: 8px; cursor: ns-resize; touch-action: none; }
+  .matrix-hint { font-size: 10.5px; color: var(--dim); margin-top: 6px; line-height: 1.6; }
+  .btnrow { display: flex; gap: 6px; margin-top: 8px; }
+  .btnrow button { flex: 1; padding: 6px 4px; font-size: 11.5px; }
+
+  #toast {
+    position: fixed; bottom: 76px; left: 50%; transform: translateX(-50%) translateY(8px); z-index: 30;
+    background: var(--panel); border: 1px solid var(--accent2); color: var(--accent2);
+    border-radius: 10px; padding: 8px 18px; font-size: 12.5px; letter-spacing: 0.06em;
+    opacity: 0; transition: opacity 0.3s, transform 0.3s; pointer-events: none; backdrop-filter: blur(10px);
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  @media (max-width: 640px) {
+    #panel { width: calc(100vw - 32px); }
+    #toolbar { bottom: 10px; max-width: calc(100vw - 16px); }
+  }
+</style>
+</head>
+<body>
+<canvas id="glcanvas"></canvas>
+
+<div id="intro">
+  <h1>PRIMORDIA</h1>
+  <div class="sub">単純なルールから、生命は創発する — Artificial Life Playground</div>
+  <div class="hint">クリックして宇宙を生成</div>
+</div>
+
+<div id="hud">
+  <b>PRIMORDIA</b><br>
+  <span id="statLine">—</span><br>
+  <span class="gen" id="genLine"></span>
+</div>
+
+<button id="panelToggle" title="設定パネル (P)">⚙</button>
+
+<div id="panel" class="hidden">
+  <h3>相互作用マトリクス</h3>
+  <canvas id="matrixCanvas"></canvas>
+  <div class="matrix-hint">セルを上下にドラッグ＝引力(緑)/斥力(赤)を調整。<br>行の種が列の種をどう感じるかを定義します。</div>
+  <div class="btnrow">
+    <button id="btnRandom">🎲 ランダム</button>
+    <button id="btnSym">対称化</button>
+    <button id="btnZero">ゼロ</button>
+  </div>
+
+  <h3>パラメータ</h3>
+  <div class="row"><label>粒子数</label><span class="val" id="vN"></span></div>
+  <input type="range" id="sN" min="1000" max="16000" step="500">
+  <div class="row"><label>種の数</label><span class="val" id="vS"></span></div>
+  <input type="range" id="sS" min="2" max="8" step="1">
+  <div class="row"><label>相互作用半径</label><span class="val" id="vR"></span></div>
+  <input type="range" id="sR" min="0.02" max="0.14" step="0.005">
+  <div class="row"><label>力の強さ</label><span class="val" id="vF"></span></div>
+  <input type="range" id="sF" min="0.1" max="3" step="0.05">
+  <div class="row"><label>摩擦（粘性）</label><span class="val" id="vFr"></span></div>
+  <input type="range" id="sFr" min="0.5" max="0.98" step="0.01">
+  <div class="row"><label>残像の長さ</label><span class="val" id="vT"></span></div>
+  <input type="range" id="sT" min="0" max="0.97" step="0.01">
+
+  <h3>操作</h3>
+  <div class="matrix-hint">
+    ドラッグ＝粒子を引き寄せる / Shift+ドラッグ＝吹き飛ばす<br>
+    <b>Space</b> 一時停止　<b>R</b> 再配置　<b>E</b> 進化モード<br>
+    <b>N</b> 新しい宇宙　<b>P</b> パネル　<b>S</b> 撮影
+  </div>
+</div>
+
+<div id="toolbar">
+  <select id="presetSel" title="プリセット">
+    <option value="">— プリセット —</option>
+    <option value="worms">🪱 蠕虫（ワーム）</option>
+    <option value="cells">🦠 細胞構造</option>
+    <option value="galaxy">🌌 銀河</option>
+    <option value="flock">🐟 群泳</option>
+    <option value="chaos">🌋 原始スープ</option>
+    <option value="mitosis">🧫 分裂と捕食</option>
+  </select>
+  <button id="btnNew" title="新しい宇宙を生成 (N)">✦ 新宇宙</button>
+  <button id="btnEvolve" title="マトリクスが自動変異し続ける (E)">🧬 進化モード</button>
+  <button id="btnPause" title="一時停止 (Space)">⏸</button>
+  <button id="btnReset" title="粒子を再配置 (R)">↺</button>
+  <button id="btnShot" title="PNGとして保存 (S)">📷</button>
+  <button id="btnShare" title="この宇宙のURLをコピー">🔗 共有</button>
+  <button id="btnAudio" title="宇宙の音（粒子の運動から生成）">♪</button>
+</div>
+
+<div id="toast"></div>
+
+<script>
+/* ============================================================
+   PRIMORDIA — Artificial Life Playground
+   Particle Life: 単純な引力・斥力ルールだけから
+   生命のような構造が創発するシミュレータ。
+   (c) 2026 — MIT License
+   ============================================================ */
+'use strict';
+
+/* ---------------- ユーティリティ ---------------- */
+const $ = id => document.getElementById(id);
+let _seed = (Math.random() * 4294967296) >>> 0;
+function setSeed(s) { _seed = (s >>> 0) || 1; }
+function rnd() { // mulberry32 — シード可能な高速乱数
+  _seed |= 0; _seed = _seed + 0x6D2B79F5 | 0;
+  let t = Math.imul(_seed ^ _seed >>> 15, 1 | _seed);
+  t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+  return ((t ^ t >>> 14) >>> 0) / 4294967296;
+}
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+
+function toast(msg) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+/* ---------------- 状態 ---------------- */
+const P = {
+  n: 6000,        // 粒子数
+  species: 5,     // 種の数
+  rmax: 0.07,     // 相互作用半径
+  force: 1.0,     // 力のスケール
+  friction: 0.85, // 速度保持率（高い=滑る）
+  trail: 0.86,    // 残像 0..0.97
+  dt: 0.02,
+  beta: 0.3,      // 近距離斥力のしきい値
+};
+const MAXS = 8;
+let K = new Float32Array(MAXS * MAXS); // 相互作用マトリクス K[行*MAXS+列]
+let px, py, vx, vy, sp;                // 粒子データ
+let gridHeads, gridNext, gw = 0, gh = 0;
+let W = 1;                              // ワールド幅（アスペクト比）, 高さは常に1
+let paused = false;
+let universeId = '';
+let avgSpeed = 0;
+
+const mouse = { x: 0, y: 0, down: false, repel: false };
+
+/* ---------------- パレット ---------------- */
+function hsl2rgb(h, s, l) {
+  const a = s * Math.min(l, 1 - l);
+  const f = n => { const k = (n + h / 30) % 12; return l - a * Math.max(Math.min(k - 3, 9 - k, 1), -1); };
+  return [f(0), f(8), f(4)];
+}
+let palette = [];
+function buildPalette() {
+  palette = [];
+  for (let i = 0; i < MAXS; i++) {
+    palette.push(hsl2rgb((i * 360 / P.species + 8) % 360, 0.85, 0.62));
+  }
+}
+
+/* ---------------- 粒子の初期化 ---------------- */
+function allocParticles() {
+  px = new Float32Array(P.n); py = new Float32Array(P.n);
+  vx = new Float32Array(P.n); vy = new Float32Array(P.n);
+  sp = new Float32Array(P.n);
+  resetParticles();
+}
+function resetParticles() {
+  for (let i = 0; i < P.n; i++) {
+    px[i] = rnd() * W; py[i] = rnd();
+    vx[i] = 0; vy[i] = 0;
+    sp[i] = i % P.species;
+  }
+  uploadSpecies();
+}
+
+/* ---------------- マトリクス生成 ---------------- */
+function randomMatrix() {
+  for (let i = 0; i < P.species; i++)
+    for (let j = 0; j < P.species; j++)
+      K[i * MAXS + j] = Math.round((rnd() * 2 - 1) * 100) / 100;
+}
+function symmetrize() {
+  for (let i = 0; i < P.species; i++)
+    for (let j = i + 1; j < P.species; j++) {
+      const m = (K[i * MAXS + j] + K[j * MAXS + i]) / 2;
+      K[i * MAXS + j] = m; K[j * MAXS + i] = m;
+    }
+  drawMatrix();
+}
+function zeroMatrix() {
+  K.fill(0); drawMatrix();
+}
+
+/* ---------------- 物理シミュレーション ---------------- */
+function rebuildGrid() {
+  gw = Math.max(1, Math.ceil(W / P.rmax));
+  gh = Math.max(1, Math.ceil(1 / P.rmax));
+  gridHeads = new Int32Array(gw * gh);
+  gridNext = new Int32Array(P.n);
+}
+
+function physics() {
+  const n = P.n, S = P.species, rmax = P.rmax, beta = P.beta;
+  const inv = 1 / rmax, r2max = rmax * rmax;
+  const fr = P.friction;
+  const A = P.force * rmax * 10 * P.dt; // 加速度スケール
+  const dt = P.dt;
+  if (!gridHeads || gridNext.length !== n) rebuildGrid();
+
+  // 空間グリッド構築
+  gridHeads.fill(-1);
+  for (let i = 0; i < n; i++) {
+    let cx = (px[i] * inv) | 0; if (cx >= gw) cx = gw - 1; if (cx < 0) cx = 0;
+    let cy = (py[i] * inv) | 0; if (cy >= gh) cy = gh - 1; if (cy < 0) cy = 0;
+    const c = cy * gw + cx;
+    gridNext[i] = gridHeads[c]; gridHeads[c] = i;
+  }
+
+  const halfW = W / 2;
+  let speedSum = 0;
+  const mAct = mouse.down, mx = mouse.x, my = mouse.y, mSign = mouse.repel ? -1 : 1;
+
+  for (let i = 0; i < n; i++) {
+    const xi = px[i], yi = py[i], si = sp[i] * MAXS;
+    let fx = 0, fy = 0;
+    const cx = clamp((xi * inv) | 0, 0, gw - 1);
+    const cy = clamp((yi * inv) | 0, 0, gh - 1);
+
+    for (let oy = -1; oy <= 1; oy++) {
+      const yy = (cy + oy + gh) % gh;
+      for (let ox = -1; ox <= 1; ox++) {
+        const xx = (cx + ox + gw) % gw;
+        let j = gridHeads[yy * gw + xx];
+        while (j >= 0) {
+          if (j !== i) {
+            let dx = px[j] - xi, dy = py[j] - yi;
+            if (dx > halfW) dx -= W; else if (dx < -halfW) dx += W;
+            if (dy > 0.5) dy -= 1; else if (dy < -0.5) dy += 1;
+            const d2 = dx * dx + dy * dy;
+            if (d2 > 0 && d2 < r2max) {
+              const d = Math.sqrt(d2);
+              const r = d * inv;
+              let f;
+              if (r < beta) f = r / beta - 1;                                  // 近距離は常に斥力
+              else f = K[si + sp[j]] * (1 - Math.abs(2 * r - 1 - beta) / (1 - beta)); // 中距離は種ごとの引力/斥力
+              const s = f / d;
+              fx += dx * s; fy += dy * s;
+            }
+          }
+          j = gridNext[j];
+        }
+      }
+    }
+
+    let nvx = vx[i] * fr + fx * A;
+    let nvy = vy[i] * fr + fy * A;
+
+    // マウス相互作用
+    if (mAct) {
+      let dx = mx - xi, dy = my - yi;
+      if (dx > halfW) dx -= W; else if (dx < -halfW) dx += W;
+      if (dy > 0.5) dy -= 1; else if (dy < -0.5) dy += 1;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < 0.09 && d2 > 1e-8) {
+        const d = Math.sqrt(d2);
+        const f = mSign * 1.6 * (1 - d / 0.3) * dt;
+        nvx += dx / d * f; nvy += dy / d * f;
+      }
+    }
+
+    // 速度上限（数値爆発防止）
+    const sp2 = nvx * nvx + nvy * nvy;
+    if (sp2 > 1) { const s = 1 / Math.sqrt(sp2); nvx *= s; nvy *= s; }
+    vx[i] = nvx; vy[i] = nvy;
+
+    let nx = xi + nvx * dt, ny = yi + nvy * dt;
+    if (nx < 0) nx += W; else if (nx >= W) nx -= W;
+    if (ny < 0) ny += 1; else if (ny >= 1) ny -= 1;
+    px[i] = nx; py[i] = ny;
+
+    if ((i & 7) === 0) speedSum += Math.sqrt(sp2);
+  }
+  avgSpeed = avgSpeed * 0.95 + (speedSum / (n / 8)) * 0.05;
+}
+
+/* ---------------- WebGL レンダラ ---------------- */
+const canvas = $('glcanvas');
+const gl = canvas.getContext('webgl', { preserveDrawingBuffer: true, antialias: false, alpha: false });
+
+function mkShader(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+function mkProgram(vs, fs) {
+  const p = gl.createProgram();
+  gl.attachShader(p, mkShader(gl.VERTEX_SHADER, vs));
+  gl.attachShader(p, mkShader(gl.FRAGMENT_SHADER, fs));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  return p;
+}
+
+// 粒子描画（加算合成でグロー）
+const progPts = mkProgram(`
+  attribute vec2 a_pos; attribute float a_sp;
+  uniform vec2 u_world; uniform float u_size; uniform vec3 u_pal[8];
+  varying vec3 v_col;
+  void main() {
+    vec2 clip = (a_pos / u_world) * 2.0 - 1.0;
+    gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
+    gl_PointSize = u_size;
+    v_col = u_pal[int(a_sp + 0.5)];
+  }`, `
+  precision mediump float;
+  varying vec3 v_col;
+  void main() {
+    vec2 d = gl_PointCoord - 0.5;
+    float r2 = dot(d, d) * 4.0;
+    if (r2 > 1.0) discard;
+    float a = exp(-r2 * 3.5) * (1.0 - r2 * r2);
+    gl_FragColor = vec4(v_col * a, a);
+  }`);
+
+// 残像用フェードクワッド
+const progFade = mkProgram(`
+  attribute vec2 a_pos;
+  void main() { gl_Position = vec4(a_pos, 0.0, 1.0); }`, `
+  precision mediump float;
+  uniform vec4 u_color;
+  void main() { gl_FragColor = u_color; }`);
+
+const bufPos = gl.createBuffer();
+const bufSp = gl.createBuffer();
+const bufQuad = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, bufQuad);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+
+const locPts = {
+  pos: gl.getAttribLocation(progPts, 'a_pos'),
+  sp: gl.getAttribLocation(progPts, 'a_sp'),
+  world: gl.getUniformLocation(progPts, 'u_world'),
+  size: gl.getUniformLocation(progPts, 'u_size'),
+  pal: gl.getUniformLocation(progPts, 'u_pal[0]') || gl.getUniformLocation(progPts, 'u_pal'),
+};
+const locFade = {
+  pos: gl.getAttribLocation(progFade, 'a_pos'),
+  color: gl.getUniformLocation(progFade, 'u_color'),
+};
+
+function uploadSpecies() {
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufSp);
+  gl.bufferData(gl.ARRAY_BUFFER, sp, gl.STATIC_DRAW);
+}
+
+const posInterleaved = { arr: null };
+function render() {
+  // フェード（残像）
+  gl.useProgram(progFade);
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufQuad);
+  gl.enableVertexAttribArray(locFade.pos);
+  gl.vertexAttribPointer(locFade.pos, 2, gl.FLOAT, false, 0, 0);
+  gl.uniform4f(locFade.color, 0.02, 0.024, 0.04, 1 - P.trail);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  gl.disableVertexAttribArray(locFade.pos);
+
+  // 粒子
+  if (!posInterleaved.arr || posInterleaved.arr.length !== P.n * 2) posInterleaved.arr = new Float32Array(P.n * 2);
+  const a = posInterleaved.arr;
+  for (let i = 0; i < P.n; i++) { a[i * 2] = px[i]; a[i * 2 + 1] = py[i]; }
+
+  gl.useProgram(progPts);
+  gl.blendFunc(gl.ONE, gl.ONE);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufPos);
+  gl.bufferData(gl.ARRAY_BUFFER, a, gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(locPts.pos);
+  gl.vertexAttribPointer(locPts.pos, 2, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufSp);
+  gl.enableVertexAttribArray(locPts.sp);
+  gl.vertexAttribPointer(locPts.sp, 1, gl.FLOAT, false, 0, 0);
+
+  gl.uniform2f(locPts.world, W, 1);
+  gl.uniform1f(locPts.size, Math.max(2, canvas.height * 0.0042));
+  const palFlat = new Float32Array(24);
+  for (let i = 0; i < 8; i++) {
+    const c = palette[i] || [1, 1, 1];
+    palFlat[i * 3] = c[0]; palFlat[i * 3 + 1] = c[1]; palFlat[i * 3 + 2] = c[2];
+  }
+  gl.uniform3fv(locPts.pal, palFlat);
+  gl.drawArrays(gl.POINTS, 0, P.n);
+  gl.disableVertexAttribArray(locPts.pos);
+  gl.disableVertexAttribArray(locPts.sp);
+}
+
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(innerWidth * dpr);
+  canvas.height = Math.round(innerHeight * dpr);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  const newW = canvas.width / canvas.height;
+  if (px) { const sc = newW / W; for (let i = 0; i < P.n; i++) px[i] = clamp(px[i] * sc, 0, newW - 1e-6); }
+  W = newW;
+  rebuildGrid();
+  gl.clearColor(0.02, 0.024, 0.04, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+}
+addEventListener('resize', resize);
+
+/* ---------------- 進化モード ---------------- */
+const evo = { on: false, gen: 0, timer: 0, lerpT: -1, cell: 0, from: 0, to: 0 };
+function evolveStep(dt) {
+  if (!evo.on) return;
+  if (evo.lerpT >= 0) {
+    evo.lerpT += dt / 2.5;
+    const t = clamp(evo.lerpT, 0, 1);
+    const e = t * t * (3 - 2 * t); // smoothstep
+    K[evo.cell] = evo.from + (evo.to - evo.from) * e;
+    if ((frameCount & 15) === 0) drawMatrix();
+    if (t >= 1) { evo.lerpT = -1; drawMatrix(); }
+  } else {
+    evo.timer += dt;
+    if (evo.timer > 4.5) {
+      evo.timer = 0;
+      const i = (Math.random() * P.species) | 0, j = (Math.random() * P.species) | 0;
+      evo.cell = i * MAXS + j;
+      evo.from = K[evo.cell];
+      evo.to = clamp(evo.from + (Math.random() * 2 - 1) * 0.9, -1, 1);
+      evo.lerpT = 0;
+      evo.gen++;
+    }
+  }
+}
+
+/* ---------------- マトリクスUI ---------------- */
+const mc = $('matrixCanvas');
+const mctx = mc.getContext('2d');
+function drawMatrix() {
+  const S = P.species;
+  const css = mc.clientWidth || 240;
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  const cell = css / (S + 1);
+  mc.width = css * dpr; mc.height = css * dpr;
+  mc.style.height = css + 'px';
+  mctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  mctx.clearRect(0, 0, css, css);
+
+  // ヘッダ（種の色）
+  for (let i = 0; i < S; i++) {
+    const c = palette[i];
+    mctx.fillStyle = `rgb(${c[0] * 255 | 0},${c[1] * 255 | 0},${c[2] * 255 | 0})`;
+    mctx.beginPath();
+    mctx.arc((i + 1.5) * cell, cell * 0.5, cell * 0.22, 0, 7); mctx.fill(); // 列
+    mctx.beginPath();
+    mctx.arc(cell * 0.5, (i + 1.5) * cell, cell * 0.22, 0, 7); mctx.fill(); // 行
+  }
+  // セル
+  for (let i = 0; i < S; i++)
+    for (let j = 0; j < S; j++) {
+      const v = K[i * MAXS + j];
+      const m = Math.abs(v);
+      mctx.fillStyle = v >= 0
+        ? `rgba(80,230,160,${0.12 + m * 0.8})`
+        : `rgba(255,90,100,${0.12 + m * 0.8})`;
+      const x = (j + 1) * cell, y = (i + 1) * cell;
+      mctx.fillRect(x + 1, y + 1, cell - 2, cell - 2);
+      if (cell > 26) {
+        mctx.fillStyle = 'rgba(255,255,255,0.75)';
+        mctx.font = `${Math.max(8, cell * 0.28)}px sans-serif`;
+        mctx.textAlign = 'center'; mctx.textBaseline = 'middle';
+        mctx.fillText(v.toFixed(1), x + cell / 2, y + cell / 2);
+      }
+    }
+}
+
+let mDrag = null;
+mc.addEventListener('pointerdown', e => {
+  const r = mc.getBoundingClientRect();
+  const cell = r.width / (P.species + 1);
+  const j = Math.floor((e.clientX - r.left) / cell) - 1;
+  const i = Math.floor((e.clientY - r.top) / cell) - 1;
+  if (i < 0 || j < 0 || i >= P.species || j >= P.species) return;
+  mDrag = { idx: i * MAXS + j, y0: e.clientY, v0: K[i * MAXS + j] };
+  mc.setPointerCapture(e.pointerId);
+});
+mc.addEventListener('pointermove', e => {
+  if (!mDrag) return;
+  K[mDrag.idx] = clamp(mDrag.v0 + (mDrag.y0 - e.clientY) / 70, -1, 1);
+  drawMatrix();
+});
+mc.addEventListener('pointerup', () => { mDrag = null; });
+
+/* ---------------- プリセット ---------------- */
+function applyPreset(name) {
+  const set = (s, n, r, f, fr, t) => { P.species = s; P.n = n; P.rmax = r; P.force = f; P.friction = fr; P.trail = t; };
+  K.fill(0);
+  const S = () => P.species;
+  switch (name) {
+    case 'worms': // 自己追従の連鎖 → 蠕虫
+      set(6, 7000, 0.055, 1.2, 0.85, 0.86);
+      for (let i = 0; i < S(); i++) {
+        K[i * MAXS + i] = 1.0;
+        K[i * MAXS + (i + 1) % S()] = 0.25;
+      }
+      break;
+    case 'cells': // 対称な引力 → 膜と核を持つ細胞状
+      set(4, 6000, 0.08, 1.0, 0.8, 0.88);
+      const M = [[0.9, 0.2, -0.4, 0.0], [0.2, 0.7, 0.25, -0.2], [-0.4, 0.25, 0.55, 0.3], [0.0, -0.2, 0.3, 0.8]];
+      for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) K[i * MAXS + j] = M[i][j];
+      break;
+    case 'galaxy': // 弱い普遍引力＋低摩擦 → 渦と銀河
+      set(5, 8000, 0.12, 0.7, 0.96, 0.93);
+      for (let i = 0; i < S(); i++) for (let j = 0; j < S(); j++)
+        K[i * MAXS + j] = 0.12 + (i === j ? 0.18 : 0) + ((i + j) % 2 ? 0.06 : -0.04);
+      break;
+    case 'flock': // 追跡の非対称性 → 群泳
+      set(5, 7000, 0.07, 1.4, 0.93, 0.9);
+      for (let i = 0; i < S(); i++) {
+        for (let j = 0; j < S(); j++) K[i * MAXS + j] = 0.25;
+        K[i * MAXS + i] = 0.4;
+        K[i * MAXS + (i + 1) % S()] = 0.7;
+        K[((i + 1) % S()) * MAXS + i] = -0.35;
+      }
+      break;
+    case 'chaos': // 完全ランダム → 原始スープ
+      setSeed(0xC0FFEE ^ (Math.random() * 65536));
+      set(7, 8000, 0.06, 1.6, 0.82, 0.84);
+      randomMatrix();
+      break;
+    case 'mitosis': // 捕食の環 → 分裂・追跡・再結合
+      set(6, 7000, 0.065, 1.3, 0.86, 0.87);
+      for (let i = 0; i < S(); i++) {
+        K[i * MAXS + i] = 0.75;
+        K[i * MAXS + (i + 1) % S()] = -0.45;
+        K[((i + 1) % S()) * MAXS + i] = 0.6;
+      }
+      break;
+    default: return;
+  }
+  buildPalette();
+  allocParticles();
+  rebuildGrid();
+  syncUI();
+  drawMatrix();
+  universeId = name.toUpperCase();
+  toast('プリセット適用: ' + $('presetSel').selectedOptions[0].textContent);
+}
+
+/* ---------------- 新宇宙の生成 ---------------- */
+function newUniverse(seed) {
+  const s = seed === undefined ? (Math.random() * 4294967296) >>> 0 : seed >>> 0;
+  setSeed(s);
+  P.species = 3 + ((rnd() * 6) | 0);
+  P.rmax = 0.04 + rnd() * 0.07;
+  P.force = 0.7 + rnd() * 1.2;
+  P.friction = 0.78 + rnd() * 0.18;
+  randomMatrix();
+  buildPalette();
+  allocParticles();
+  rebuildGrid();
+  syncUI();
+  drawMatrix();
+  evo.gen = 0;
+  universeId = s.toString(16).toUpperCase().padStart(8, '0');
+  toast('✦ 宇宙 #' + universeId + ' を生成');
+}
+
+/* ---------------- URL共有 ---------------- */
+function encodeState() {
+  const S = P.species, m = [];
+  for (let i = 0; i < S; i++) for (let j = 0; j < S; j++)
+    m.push(Math.round(K[i * MAXS + j] * 100));
+  const o = { v: 1, s: S, n: P.n, r: Math.round(P.rmax * 1000), f: Math.round(P.force * 100), q: Math.round(P.friction * 100), t: Math.round(P.trail * 100), m };
+  return btoa(JSON.stringify(o)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function decodeState(h) {
+  try {
+    const o = JSON.parse(atob(h.replace(/-/g, '+').replace(/_/g, '/')));
+    if (o.v !== 1) return false;
+    P.species = clamp(o.s | 0, 2, MAXS);
+    P.n = clamp(o.n | 0, 1000, 16000);
+    P.rmax = clamp(o.r / 1000, 0.02, 0.14);
+    P.force = clamp(o.f / 100, 0.1, 3);
+    P.friction = clamp(o.q / 100, 0.5, 0.98);
+    P.trail = clamp(o.t / 100, 0, 0.97);
+    K.fill(0);
+    for (let i = 0; i < P.species; i++) for (let j = 0; j < P.species; j++)
+      K[i * MAXS + j] = clamp((o.m[i * P.species + j] || 0) / 100, -1, 1);
+    return true;
+  } catch (e) { return false; }
+}
+function shareURL() {
+  const url = location.origin + location.pathname + '#' + encodeState();
+  (navigator.clipboard ? navigator.clipboard.writeText(url) : Promise.reject())
+    .then(() => toast('🔗 この宇宙のURLをコピーしました'))
+    .catch(() => { prompt('この宇宙のURL:', url); });
+}
+
+/* ---------------- 音 — 粒子の運動から生成 ---------------- */
+let actx = null, master = null, filt = null, oscs = [], audioOn = false;
+function initAudio() {
+  actx = new (window.AudioContext || window.webkitAudioContext)();
+  master = actx.createGain(); master.gain.value = 0;
+  filt = actx.createBiquadFilter(); filt.type = 'lowpass'; filt.frequency.value = 300; filt.Q.value = 4;
+  filt.connect(master); master.connect(actx.destination);
+  [55, 82.41, 110, 164.81].forEach((f, i) => {
+    const o = actx.createOscillator(); o.type = i < 2 ? 'sawtooth' : 'sine';
+    o.frequency.value = f;
+    const g = actx.createGain(); g.gain.value = i < 2 ? 0.05 : 0.09;
+    o.connect(g); g.connect(filt); o.start();
+    oscs.push(o);
+  });
+}
+function toggleAudio() {
+  if (!actx) initAudio();
+  if (actx.state === 'suspended') actx.resume();
+  audioOn = !audioOn;
+  master.gain.linearRampToValueAtTime(audioOn ? 0.5 : 0, actx.currentTime + 0.8);
+  $('btnAudio').classList.toggle('active', audioOn);
+  toast(audioOn ? '♪ 宇宙の音 ON — 粒子の運動が音になります' : '♪ OFF');
+}
+function audioStep() {
+  if (!audioOn || !actx) return;
+  const t = actx.currentTime;
+  filt.frequency.setTargetAtTime(120 + clamp(avgSpeed, 0, 0.5) * 9000, t, 0.25);
+  oscs[2].detune.setTargetAtTime(Math.sin(t * 0.4) * 12 + avgSpeed * 300, t, 0.4);
+  oscs[3].detune.setTargetAtTime(Math.cos(t * 0.23) * 8, t, 0.4);
+}
+
+/* ---------------- UI ---------------- */
+function syncUI() {
+  $('sN').value = P.n; $('vN').textContent = P.n.toLocaleString();
+  $('sS').value = P.species; $('vS').textContent = P.species;
+  $('sR').value = P.rmax; $('vR').textContent = P.rmax.toFixed(3);
+  $('sF').value = P.force; $('vF').textContent = P.force.toFixed(2);
+  $('sFr').value = P.friction; $('vFr').textContent = P.friction.toFixed(2);
+  $('sT').value = P.trail; $('vT').textContent = P.trail.toFixed(2);
+}
+$('sN').addEventListener('input', e => { P.n = +e.target.value; allocParticles(); rebuildGrid(); syncUI(); });
+$('sS').addEventListener('input', e => {
+  P.species = +e.target.value;
+  setSeed((Math.random() * 4294967296) >>> 0);
+  randomMatrix(); buildPalette(); resetParticles(); syncUI(); drawMatrix();
+});
+$('sR').addEventListener('input', e => { P.rmax = +e.target.value; rebuildGrid(); syncUI(); });
+$('sF').addEventListener('input', e => { P.force = +e.target.value; syncUI(); });
+$('sFr').addEventListener('input', e => { P.friction = +e.target.value; syncUI(); });
+$('sT').addEventListener('input', e => { P.trail = +e.target.value; syncUI(); });
+
+$('btnRandom').addEventListener('click', () => { setSeed((Math.random() * 4294967296) >>> 0); randomMatrix(); drawMatrix(); toast('🎲 マトリクスをランダム化'); });
+$('btnSym').addEventListener('click', () => { symmetrize(); toast('対称化 — 安定構造ができやすくなります'); });
+$('btnZero').addEventListener('click', zeroMatrix);
+$('btnNew').addEventListener('click', () => newUniverse());
+$('btnReset').addEventListener('click', () => { resetParticles(); toast('↺ 粒子を再配置'); });
+$('btnShare').addEventListener('click', shareURL);
+$('btnAudio').addEventListener('click', toggleAudio);
+$('btnEvolve').addEventListener('click', () => {
+  evo.on = !evo.on;
+  $('btnEvolve').classList.toggle('active', evo.on);
+  toast(evo.on ? '🧬 進化モード — ルールが自動変異し続けます' : '🧬 進化モード OFF');
+});
+$('btnPause').addEventListener('click', togglePause);
+function togglePause() {
+  paused = !paused;
+  $('btnPause').textContent = paused ? '▶' : '⏸';
+  $('btnPause').classList.toggle('active', paused);
+}
+$('btnShot').addEventListener('click', screenshot);
+function screenshot() {
+  render(); // 最新フレームを確実に描画
+  canvas.toBlob(b => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(b);
+    a.download = `primordia-${universeId || 'shot'}.png`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  });
+  toast('📷 保存しました');
+}
+$('panelToggle').addEventListener('click', () => $('panel').classList.toggle('hidden'));
+
+addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  switch (e.code) {
+    case 'Space': e.preventDefault(); togglePause(); break;
+    case 'KeyR': resetParticles(); break;
+    case 'KeyN': newUniverse(); break;
+    case 'KeyE': $('btnEvolve').click(); break;
+    case 'KeyP': $('panel').classList.toggle('hidden'); break;
+    case 'KeyS': screenshot(); break;
+  }
+});
+
+$('presetSel').addEventListener('change', e => {
+  if (e.target.value) { applyPreset(e.target.value); e.target.value = ''; }
+});
+
+/* マウス／タッチで粒子に干渉 */
+function evtPos(e) {
+  mouse.x = (e.clientX / innerWidth) * W;
+  mouse.y = e.clientY / innerHeight;
+}
+canvas.addEventListener('pointerdown', e => { mouse.down = true; mouse.repel = e.shiftKey; evtPos(e); });
+canvas.addEventListener('pointermove', evtPos);
+addEventListener('pointerup', () => { mouse.down = false; });
+
+/* ---------------- メインループ ---------------- */
+let frameCount = 0, fps = 60, lastT = performance.now(), hudT = 0;
+function frame(now) {
+  const dtReal = Math.min((now - lastT) / 1000, 0.1);
+  lastT = now;
+  fps = fps * 0.95 + (1 / Math.max(dtReal, 1e-4)) * 0.05;
+
+  if (!paused) {
+    evolveStep(dtReal);
+    physics();
+    render();
+    audioStep();
+  }
+
+  hudT += dtReal;
+  if (hudT > 0.25) {
+    hudT = 0;
+    $('statLine').textContent =
+      `${P.n.toLocaleString()} 粒子 · ${P.species} 種 · ${Math.round(fps)} fps` +
+      (universeId ? ` · 宇宙 #${universeId}` : '');
+    $('genLine').textContent = evo.on ? `🧬 進化モード — 第 ${evo.gen} 世代` : (paused ? '⏸ 一時停止中' : '');
+  }
+  frameCount++;
+  requestAnimationFrame(frame);
+}
+
+/* ---------------- 起動 ---------------- */
+function boot() {
+  resize();
+  buildPalette();
+  const fromURL = location.hash.length > 1 && decodeState(location.hash.slice(1));
+  if (fromURL) {
+    buildPalette(); allocParticles(); rebuildGrid(); syncUI(); drawMatrix();
+    universeId = 'SHARED';
+    toast('🔗 共有された宇宙を読み込みました');
+  } else {
+    newUniverse();
+  }
+  requestAnimationFrame(frame);
+}
+
+$('intro').addEventListener('click', () => {
+  $('intro').classList.add('hidden');
+},
